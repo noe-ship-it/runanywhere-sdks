@@ -267,15 +267,24 @@ export class SherpaONNXBridge {
   }
 
   /**
-   * Unregister one native backend and update its local flag only on a
-   * definitive result. `MODULE_NOT_FOUND` means the backend was already gone,
-   * so local state is clearable; `PLUGIN_BUSY` means it is still registered
-   * and owned by a leased model, so the flag must stay `true`.
+   * Unregister one native backend and clear its local flag unless the plugin
+   * reports `RAC_ERROR_PLUGIN_BUSY` (a leased model still holds it, so the
+   * caller can unload and retry). A missing export, thrown error, or
+   * unexpected return code cannot clear on retry, so we warn, clear the flag,
+   * and let teardown finish so the next `register()` loads a fresh module.
    */
   private _unregisterBackend(
     module: CommonsModule,
     backend: 'onnx' | 'sherpa',
   ): boolean {
+    const clearFlag = (): void => {
+      if (backend === 'onnx') {
+        this._onnxBackendRegistered = false;
+      } else {
+        this._sherpaBackendRegistered = false;
+      }
+    };
+
     const fn =
       backend === 'onnx'
         ? module._rac_backend_onnx_unregister
@@ -284,7 +293,8 @@ export class SherpaONNXBridge {
       logger.warning(
         `racommons-onnx-sherpa WASM module is missing _rac_backend_${backend}_unregister`,
       );
-      return false;
+      clearFlag();
+      return true;
     }
 
     let rc: number;
@@ -294,25 +304,21 @@ export class SherpaONNXBridge {
       logger.warning(
         `rac_backend_${backend}_unregister threw: ${err instanceof Error ? err.message : String(err)}`,
       );
-      return false;
-    }
-
-    if (rc === 0 || rc === RAC_ERROR_MODULE_NOT_FOUND) {
-      if (backend === 'onnx') {
-        this._onnxBackendRegistered = false;
-      } else {
-        this._sherpaBackendRegistered = false;
-      }
+      clearFlag();
       return true;
     }
+
     if (rc === RAC_ERROR_PLUGIN_BUSY) {
       logger.warning(
         `rac_backend_${backend}_unregister reported PLUGIN_BUSY: a loaded model still leases the plugin; unload it and retry`,
       );
-    } else {
+      return false;
+    }
+    if (rc !== 0 && rc !== RAC_ERROR_MODULE_NOT_FOUND) {
       logger.warning(`rac_backend_${backend}_unregister returned ${rc}`);
     }
-    return false;
+    clearFlag();
+    return true;
   }
 
   // -------------------------------------------------------------------------
