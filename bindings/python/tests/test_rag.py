@@ -6,6 +6,7 @@ all covered. Skips cleanly when the protobuf runtime (the ``[rag]`` extra) is ab
 """
 from __future__ import annotations
 
+from fractions import Fraction
 import os
 import sys
 
@@ -268,12 +269,14 @@ def test_query_threads_bm25_rrf_and_vector_store_into_the_proto(rag_core) -> Non
         (RagRetrievalOptions(rrf_k=-0.5), r"rrf_k.*-0\.5"),  # type: ignore[arg-type]
         (RagRetrievalOptions(rrf_k=2.5), r"rrf_k.*2\.5"),  # type: ignore[arg-type]
         (RagRetrievalOptions(rrf_k=float("nan")), r"rrf_k.*nan"),  # type: ignore[arg-type]
-        (RagRetrievalOptions(rrf_k=2**31), r"rrf_k.*int32"),
+        (RagRetrievalOptions(rrf_k=2**31), r"rrf_k.*int32.*2147483648"),
         (RagRetrievalOptions(rrf_k=10**5000), r"rrf_k.*int32"),
+        (RagRetrievalOptions(rrf_k=Fraction(10**5000, 3)), r"rrf_k.*Fraction"),  # type: ignore[arg-type]
         (RagRetrievalOptions(vector_store=7), r"vector_store"),  # type: ignore[arg-type]
         (RagRetrievalOptions(vector_store=True), r"vector_store"),  # type: ignore[arg-type]
         (RagRetrievalOptions(vector_store=1), r"vector_store"),  # type: ignore[arg-type]
         (RagRetrievalOptions(bm25_k1=True), r"bm25_k1"),  # type: ignore[arg-type]
+        (RagRetrievalOptions(bm25_k1=10**400), r"bm25_k1"),
         (RagRetrievalOptions(bm25_b="0.5"), r"bm25_b"),  # type: ignore[arg-type]
         (RagRetrievalOptions(top_k=2.5), r"top_k"),  # type: ignore[arg-type]
     ],
@@ -293,6 +296,23 @@ def test_query_accepts_numpy_integer_rrf_k(rag_core) -> None:
     session.ingest(RagDocument("Paris is the capital of France."))
     session.query("Capital?", RagQueryOptions(retrieval=RagRetrievalOptions(rrf_k=np.int64(30))))
     assert rag_core.last_query.retrieval.rrf_k == 30
+
+
+def test_query_accepts_numpy_float_bm25_k1(rag_core) -> None:
+    np = pytest.importorskip("numpy")
+    session = _open(rag_core)
+    session.ingest(RagDocument("Paris is the capital of France."))
+    session.query(
+        "Capital?", RagQueryOptions(retrieval=RagRetrievalOptions(bm25_k1=np.float32(1.2)))
+    )
+    assert rag_core.last_query.retrieval.bm25_k1 == pytest.approx(1.2, rel=1e-6)
+
+
+def test_query_forwards_negative_rrf_k_unchanged(rag_core) -> None:
+    session = _open(rag_core)
+    session.ingest(RagDocument("Paris is the capital of France."))
+    session.query("Capital?", RagQueryOptions(retrieval=RagRetrievalOptions(rrf_k=-5)))
+    assert rag_core.last_query.retrieval.rrf_k == -5
 
 
 def test_query_forwards_every_rag_generation_knob(rag_core) -> None:
@@ -350,6 +370,22 @@ def test_search_returns_only_matches(rag_core) -> None:
     assert rag_core.last_search.query == "capital"
     assert rag_core.last_search.retrieval.top_k == 2
     assert rag_core.last_query is None
+
+
+@pytest.mark.parametrize(
+    ("bad_top_k", "named"),
+    [
+        (2.5, r"Invalid input: top_k.*2\.5"),
+        (float("nan"), r"Invalid input: top_k.*nan"),
+        (2**31, r"Invalid input: top_k.*int32.*2147483648"),
+    ],
+)
+def test_search_rejects_malformed_top_k(rag_core, bad_top_k, named) -> None:
+    session = _open(rag_core)
+    with pytest.raises(SDKException, match=named) as exc_info:
+        session.search("capital", top_k=bad_top_k)  # type: ignore[arg-type]
+    assert "RagRetrievalOptions" not in str(exc_info.value)
+    assert rag_core.last_search is None
 
 
 def test_search_requires_retrieval_abi(rag_core, monkeypatch) -> None:

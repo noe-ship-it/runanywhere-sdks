@@ -101,6 +101,14 @@ def build_document(text: str, doc_id: str, metadata: Optional[dict]) -> bytes:
     return doc.SerializeToString()
 
 
+def _describe_value(value: Any) -> str:
+    """Return ``repr(value)``, falling back to its type name when formatting overflows."""
+    try:
+        return repr(value)
+    except ValueError:
+        return type(value).__name__
+
+
 def _int32_option(name: str, value: Any) -> int:
     """Return ``value`` for an int32 proto field, rejecting non-integers and overflow.
 
@@ -110,11 +118,10 @@ def _int32_option(name: str, value: Any) -> int:
     checked by commons, the single source of truth for every SDK.
     """
     if isinstance(value, bool) or not isinstance(value, numbers.Integral):
-        raise SDKException.invalid_input(f"RagRetrievalOptions.{name} must be an int, got {value!r}")
+        raise SDKException.invalid_input(f"{name} must be an int, got {_describe_value(value)}")
     as_int = int(value)
     if not -(2**31) <= as_int < 2**31:
-        # Not named: formatting an int past Python's digit limit raises a bare ValueError.
-        raise SDKException.invalid_input(f"RagRetrievalOptions.{name} must fit int32")
+        raise SDKException.invalid_input(f"{name} must fit int32, got {_describe_value(value)}")
     return as_int
 
 
@@ -128,12 +135,17 @@ def _vector_store_option(value: Any) -> int:
 
 
 def _float_option(name: str, value: Any) -> float:
-    """Return ``value`` as a float, rejecting bools and non-numbers."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    """Return ``value`` as a float, rejecting bools, non-reals, and float overflow."""
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
         raise SDKException.invalid_input(
-            f"RagRetrievalOptions.{name} must be a number, got {type(value).__name__}"
+            f"{name} must be a number, got {type(value).__name__}"
         )
-    return float(value)
+    try:
+        return float(value)
+    except OverflowError:
+        raise SDKException.invalid_input(
+            f"{name} must fit float, got {_describe_value(value)}"
+        ) from None
 
 
 def build_query(
@@ -146,15 +158,19 @@ def build_query(
         retrieval = options.retrieval
         if retrieval is not None:
             if retrieval.top_k is not None:
-                query.retrieval.top_k = _int32_option("top_k", retrieval.top_k)
+                query.retrieval.top_k = _int32_option("RagRetrievalOptions.top_k", retrieval.top_k)
             if retrieval.similarity_threshold is not None:
                 query.retrieval.score_threshold = retrieval.similarity_threshold
             if retrieval.bm25_k1 is not None:
-                query.retrieval.bm25_k1 = _float_option("bm25_k1", retrieval.bm25_k1)
+                query.retrieval.bm25_k1 = _float_option(
+                    "RagRetrievalOptions.bm25_k1", retrieval.bm25_k1
+                )
             if retrieval.bm25_b is not None:
-                query.retrieval.bm25_b = _float_option("bm25_b", retrieval.bm25_b)
+                query.retrieval.bm25_b = _float_option(
+                    "RagRetrievalOptions.bm25_b", retrieval.bm25_b
+                )
             if retrieval.rrf_k is not None:
-                query.retrieval.rrf_k = _int32_option("rrf_k", retrieval.rrf_k)
+                query.retrieval.rrf_k = _int32_option("RagRetrievalOptions.rrf_k", retrieval.rrf_k)
             if retrieval.vector_store is not None:
                 query.retrieval.vector_store = _vector_store_option(retrieval.vector_store)
         generation = options.generation
